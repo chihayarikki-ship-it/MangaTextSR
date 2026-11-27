@@ -1,0 +1,41 @@
+# Python bytecode & caches
+**/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Bundled runtime binaries, third-party wheels & model weights (>100 MB)
+runtime/python/
+runtime/deps/
+runtime/kfxlib/
+runtime/models/*.pth
+runtime/models/*.onnx
+
+# Runtime caches, logs, backups & local diagnostic reports
+data/
+backups/
+tools/verify_runtime_report.json
+tools/model_hashes.json
+tests/enhance_runs/
+
+# Comic books & generated outputs
+*.kfx
+*.cbz
+*.epub
+*.mobi
+*.azw3
+*.增强记录.json
+
+# Editor & OS artifacts
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,17 @@
+[
+  {
+    "file": "4x_MangaJaNai_1300p_V1_ESRGAN_75k.pth",
+    "sha256": "eacf8210543446f3573d4ea1625f6fc11a3b2a5e18b38978873944be146417a8",
+    "bytes": 33698866
+  },
+  {
+    "file": "realesr-animevideov3.pth",
+    "sha256": "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d",
+    "bytes": 2504012
+  },
+  {
+    "file": "textbsr-official.pth",
+    "sha256": "e09528c1b52e2b04d1e9cd421ebfdacb92b58df4ad881382388e6d57a275a8c2",
+    "bytes": 67024773
+  }
+]

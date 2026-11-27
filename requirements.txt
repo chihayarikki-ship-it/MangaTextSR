@@ -1,0 +1,19 @@
+# Core deep learning & image enhancement (install CUDA wheel for PyTorch on NVIDIA GPUs)
+torch>=2.5.0
+torchvision>=0.20.0
+spandrel>=0.4.2
+onnxruntime>=1.19.2
+rapidocr-onnxruntime>=1.4.4
+
+# Imaging & geometry
+Pillow>=10.4.0
+numpy>=1.26.4,<2.0
+opencv-python>=4.10.0
+PyYAML>=6.0
+
+# EPUB / HTML parsing
+beautifulsoup4>=4.12.0
+lxml>=5.2.0
+
+# Desktop GUI
+PySide6>=6.8.0
