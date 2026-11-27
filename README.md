@@ -1,147 +1,152 @@
-# KFX 漫画增强工具 (Manga Enhancer)
+# MangaTextSR
 
-> **v3.4.0** · Windows 桌面漫画超分增强工具 · **画面与文字双通道分离超分 + 形态学柔边融合 + 断点缓存 + 批量跨书 GPU 模型复用**
+**漫画画面 × 文字双通道 4× 保真超分桌面工具** — 忠实保留原画网点与灰阶、让中/日/英对白小字达到印刷级锐利、原生直读整本电子漫画一步输出平板高清 CBZ。
 
-把低分辨率电子漫画（支持 **`.kfx` / `.epub` / `.mobi` / `.azw3` / `.cbz`**）放大至适合高刷平板与电纸书阅读的高清版本：**只清晰化线条与汉字笔画，忠实保留网点与连续灰阶、绝不脑补假波点、绝不改写原文件**。
-
----
-
-## 核心特性
-
-- **双通道分离增强**
-  - **画面通道**：平板模式采用轻量保真模型 `realesr-animevideov3`（4× 放大，原生 `BF16 + NHWC` 整页直出），保留真实灰阶与网点，避免重型 GAN 产生的假波点与五官扭曲。
-  - **文字通道**：CPU 端用 `PP-OCRv4`（仅检测，不做识别重写）定位对白，配合连体空心框递归切分、白底黑字 + **黑底白字反色分支**，送入 23 层文本恢复网络 `TextBSR`（原生 `BF16 + NHWC`）锐化笔画，再以 `MORPH_CLOSE` 闭运算柔边遮罩无光晕贴回。
-- **多格式漫画输入**
-  - 原生支持 `.kfx` / `.epub` / `.mobi` / `.azw3` / `.cbz`（除 `.kfx` 依赖 `kfxlib` 外，其余均零外部依赖纯 Python 解包），自动拦截 DRM 加密书与可重排纯文字小说。
-- **三路并行流水线 & 批量复用 GPU 模型**
-  - GPU 推理第 `N` 页的同时，CPU 后台线程预取第 `N+1` 页文字检测，4 线程后台编码池异步完成第 `N-1` 页缓存 PNG 落盘与 CBZ 编码。
-  - 多本队列通过单常驻工作进程（`worker.py --batch`）顺序执行，全程复用已加载的 GPU 模型，单本失败/跳过不中断整批。
-- **数据安全与可复现验证**
-  - 原书全程只读；支持按版本隔离的断点续接缓存与一键「清理旧缓存…」；发布前强制回读暂存容器做逐页 CRC、尺寸、格式与像素 SHA-256 指纹核对，全部通过才原子发布。
+![Version](https://img.shields.io/badge/version-v3.4.0-2f6feb)
+![Platform](https://img.shields.io/badge/platform-Windows%2064--bit-0078d6)
+![Formats](https://img.shields.io/badge/input-KFX%20%7C%20EPUB%20%7C%20MOBI%20%7C%20AZW3%20%7C%20CBZ-1f7a3d)
+![Acceleration](https://img.shields.io/badge/GPU-CUDA%20BF16%20%2F%20CPU-76b900)
+![License](https://img.shields.io/badge/license-MIT-blue)
 
 ---
 
-## 处理原理
+## 为什么做 MangaTextSR？
+
+用传统通用超分工具（Waifu2x / Real-ESRGAN GUI / MangaJaNai 单模型）放大电子漫画时，几乎都会踩到同样的坑：**画面和文字互相打架、整本电子书还要手动解包再重打包**。
+
+**MangaTextSR** 专门针对漫画排版与压缩退化设计了一套**画面/文字双通道分离超分 + 形态学柔边融合**架构：
+
+| 痛点 | 传统单模型超分工具 | **MangaTextSR** |
+| :--- | :--- | :--- |
+| **对白小字** | 细笔画糊成毛边、笔画粘连，或者用 OCR 识别重写导致错别字/字体违和 | **`PP-OCRv4` 只定位不改字 + `TextBSR` 23 层专用文本恢复网络**，原生修锐原字形 |
+| **灰阶网点与人物五官** | 重型 Manga/GAN 模型往光滑灰阶与人脸上**强行脑补假波点**、扭曲小五官 | **轻量保真 `realesr-animevideov3` 4×**，只去压缩噪点与清线，忠实还原真实网点 |
+| **黑底白字章节条/旁白** | 常被漏检或边缘发虚泛灰 | **独立黑底白字反色分支**（先反色进 TextBSR 再反色贴回）+ 纯黑内域保护 |
+| **气泡边缘接缝** | 局部贴片容易出现矩形白边或灰蒙光晕 | **空心连体框递归谷底切分 + 形态学闭运算（`MORPH_CLOSE`）+ 尺度自适应羽化遮罩** |
+| **电子书格式繁杂** | 要先用 Calibre 解包成几百张图、超分完再手动压缩、阅读方向丢失 | **原生直读 `.kfx / .epub / .mobi / .azw3 / .cbz`**，自动剔除文字小说与 DRM，保留书名/作者/从右到左方向，一步直出 CBZ 或回写 KFX |
+| **速度、体积与安全性** | 逐页跑慢、多本反复重载模型、无损动辄几百 MB、中途断电白跑 | **RTX 5070 64 页 4× 仅 ~96 秒**；多本队列跨书复用 GPU；支持断点续跑；可选 **WebP Q90 瘦身 77%**；发布前逐页 CRC + 像素 SHA-256 核验，原书全程只读 |
+
+---
+
+## 实测 1:1 放大画质对比
+
+以下均为真实电子漫画 4× 放大后的 **1:1 局部原图对照**（点击图片可放大细看）：
+
+### 1. 密集灰阶网点多模型对比：不脑补假波点、不拉蜘蛛网
+> 对比可见：`MangaJaNai` 会在平滑灰阶上强行生成密集假波点，`IllustrationJaNai` 会把暗块拉成裂泥/蜘蛛网；`MangaTextSR` 采用 `realesr-animevideov3` 忠实保留连续灰阶与真实网点。
+
+![密集灰阶网点多模型对比](docs/showcase/01-multimodel-screentone.png)
+
+### 2. 密集竖排对白锐化与无光晕柔边融合
+> `PP-OCRv4` 结合递归谷底切分精准拆分多列紧邻气泡，`TextBSR` 恢复压缩糊字，形态学闭运算遮罩保证气泡边缘干净无矩形接缝。
+
+![气泡分列召回与无越界融合对比](docs/showcase/02-dialogue-sharpening.png)
+
+### 3. 黑底白字章节条 / 人物名牌 / 旁白框 / 招式名反色增强
+> 左：原图 Bicubic 4× ｜ 中：关闭反色分支 ｜ 右：**MangaTextSR 黑底白字反色 TextBSR**（白字笔画锋利收尖，纯黑底干净不泛灰）。
+
+![黑底白字反色增强对照](docs/showcase/03-inverted-dark-text.png)
+
+### 4. BF16 加速与 WebP Q90 瘦身（体积省 77%，肉眼几乎无差）
+> 左：FP32 无损 PNG（314 MB）｜ 中：**BF16+NHWC 无损 PNG（310 MB，提速 21%，平均像素差仅 0.1–0.2/255）**｜ 右：**WebP Q90（70.3 MB，体积缩小 77.4%）**。
+
+![BF16 与 WebP Q90 对照](docs/showcase/04-webp-q90-slimming.png)
+
+---
+
+## 下载即用（Windows 64 位，零命令行配置）
+
+1. 前往本仓库右侧 [**Releases**](https://github.com/chihayarikki-ship-it/MangaTextSR/releases/latest) 页面，下载单个成品压缩包 **`MangaTextSR-v3.4.0-win64.zip`**（约 `124.5 MB`，已内置启动器 `.exe`、全部源码、全部 4 个 AI 模型与多格式解析组件）。
+2. 解压到任意目录，直接双击 **`KFX漫画增强工具.exe`**。
+3. **首次运行**会自动弹窗提示，点击「是」即可自动下载独立的 Python 3.12 与 AI 推理环境（自动检测 NVIDIA 显卡装 CUDA 12.8 加速版，无独显自动装 CPU 版；优先国内镜像，绝不修改系统环境变量）。
+4. 安装完成后**自动打开主界面**，以后永久离线双击即用。
+
+![批量队列主界面](docs/screenshots/04-待处理清单.png)
+
+---
+
+## 实测性能（64 页真实漫画 · RTX 5070 12GB）
+
+| 场景 | 总耗时 | 画面段 (`art`) | 文字段 (`text`) | 缓存+编码+校验 | 输出体积 |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **首次全量计算（无损 PNG · 4×）** | **`95.9 s`**（约 1.5 s/页） | `24.4 s`（BF16 1536 单块直出） | `62.3 s`（原生 BF16 NHWC） | `7.4 s`（4 线程异步隐藏） | `310.6 MB` |
+| **同配方切 WebP Q90（复用缓存）** | **`28.2 s`** | 复用缓存（0 s） | 复用缓存（0 s） | 4 线程 WebP `method=2` | **`70.3 MB`（省 77.4%）** |
+| **二次重跑无损 PNG（全缓存命中）** | **`10.5 s`** | 复用缓存（0 s） | 复用缓存（0 s） | 顺序直写 + 并发回读校验 | `310.6 MB` |
+
+---
+
+## 底层架构
 
 ```mermaid
 flowchart LR
-    A["源书 (.kfx / .epub / .mobi / .azw3 / .cbz)"] --> B["画面通道: realesr-animevideov3 4x (BF16+NHWC)"]
+    A["源书 (.kfx / .epub / .mobi / .azw3 / .cbz)"] --> B["画面通道: realesr-animevideov3 4x (BF16 + NHWC 整页直出)"]
     A --> C["文字检测: CPU PP-OCRv4 仅检测 (跨页预取)"]
-    C --> D["空心连体框切分 + 白底/黑底双路筛选"]
-    D --> E["文字通道: TextBSR 4x (原生 BF16+NHWC)"]
-    E --> F["形态学闭运算 + 尺度自适应羽化遮罩"]
-    B --> G["精准融合 (纯黑白单通道 L / 彩页 RGB)"]
+    C --> D["空心连体框递归切分 + 白底/黑底双路统计筛选"]
+    D --> E["文字通道: TextBSR 4x (原生 BF16 + NHWC, 反色自动还原)"]
+    E --> F["形态学闭运算 (MORPH_CLOSE) + 尺度自适应羽化遮罩"]
+    B --> G["精准贴回融合 (纯黑白单通道 L / 彩页 RGB)"]
     F --> G
-    G --> H["后台 4 线程异步缓存 & CBZ/KFX 编码"]
-    H --> I["回读 CRC + 像素 SHA-256 校验 -> 原子发布"]
+    G --> H["后台 4 线程异步缓存 PNG & CBZ/KFX 编码"]
+    H --> I["回读 CRC + 像素 SHA-256 指纹核验 -> 原子发布"]
 ```
 
 ---
 
 ## 支持格式与制作模式
 
-| 制作模式 (`--profile`) | 支持输入 | 放大倍率 | 输出容器与编码 | 适用场景 |
+| 制作模式 (`--profile`) | 支持输入格式 | 放大倍率 | 输出格式 | 适用场景 |
 | :--- | :--- | :---: | :--- | :--- |
-| `tablet-balanced`（GUI 默认） | `.kfx / .epub / .mobi / .azw3 / .cbz` | 4× | 无损 PNG → `.cbz` | 平板本地阅读、追求零编码损耗 |
-| `tablet-q90` | `.kfx / .epub / .mobi / .azw3 / .cbz` | 4× | WebP Q90（`method=2`，体积省约 75%）→ `.cbz` | 平板大批量存书、兼顾高画质与轻体积 |
+| `tablet-balanced`（默认） | `.kfx / .epub / .mobi / .azw3 / .cbz` | 4× | 无损 PNG → `.cbz` | 平板阅读、追求零编码损耗 |
+| `tablet-q90` | `.kfx / .epub / .mobi / .azw3 / .cbz` | 4× | WebP Q90（体积省 ~75%）→ `.cbz` | 平板批量囤书、兼顾高画质与轻体积 |
 | `tablet-lossless` | `.kfx / .epub / .mobi / .azw3 / .cbz` | 4× | 逐页择小 PNG / 无损 WebP → `.cbz` | 归档级完全无损 |
-| `kindle` | 仅 `.kfx` | 2× | JPEG / 实验无损 PNG → `.kfx` | 保留原 KFX 目录与缩略图结构回写 |
-
----
-
-## 目录结构
-
-```text
-├── app/                   核心源码（纯相对路径，无硬编码）
-│   ├── main.pyw           GUI 入口
-│   ├── gui.py             PySide6 主窗口、拖拽与批量队列
-│   ├── worker.py          独立子进程（单本 / --batch 常驻 / 预检 / 筛选）
-│   ├── pipeline.py        任务编排、跨页检测预取、异步缓存与编码池
-│   ├── enhance.py         双通道模型推理（画面 SR + PP-OCRv4 + TextBSR）
-│   ├── bookio.py          多格式只读源书适配器（EPUB / MOBI / AZW3 / CBZ）
-│   ├── kfxio.py           KFX 容器读写、缩略图同步与结构校验
-│   ├── tablet.py          平板 CBZ 顺序流式封装、像素指纹与并发校验
-│   ├── cache.py           配方签名断点缓存与旧版缓存安全清理
-│   ├── queue.py           多本队列状态管理
-│   ├── config.py          版本号与全部可调参数唯一真值
-│   ├── paths.py           路径解析与受支持扩展名定义
-│   ├── imageutils.py      图片尺寸/内存预算与透明通道处理
-│   ├── ipc.py             进程间 #EVT# JSON 事件协议
-│   └── control.py         跨层取消异常定义
-├── launcher/              Windows 无黑框 C# 启动器源码（Program.cs）
-├── runtime/               模型结构定义与清单（大体积权重与内置环境由 .gitignore 排除）
-│   ├── textbsr_arch.py    TextBSR RRDBNet 结构定义
-│   ├── kpf2kfx.py         kfxlib calibre 桩
-│   └── models/manifest.json
-├── tools/                 辅助工具
-│   ├── verify_runtime.py  运行环境、模型哈希与前向推理自检
-│   ├── clean_data.py      日志与历史旧缓存安全清理（支持 --obsolete-cache 干跑）
-│   └── build_launcher.ps1 编译 Windows 启动器 exe
-├── tests/                 330 项自动化单元测试（tests/run_all.py --fast）
-└── docs/                  使用说明、模块契约与第三方依赖/许可索引
-```
-
----
-
-## 下载即用（推荐，无需手动配置环境）
-
-1. 前往本仓库右侧 **Releases** 页面，下载单个成品压缩包 `KFX漫画增强工具-v3.4.0-Win64.zip`（已内置启动器 `.exe`、全部源码、全部 4 个 AI 模型与解析组件）。
-2. 解压到任意文件夹，直接双击 **`KFX漫画增强工具.exe`**。
-3. **首次运行**会自动弹窗询问，点击「是」即可自动下载独立的 Python 3.12 与 AI 推理环境（检测到 NVIDIA 显卡自动装 CUDA 加速版，否则装 CPU 版；不改系统环境变量）；装完后自动打开主界面，以后永久离线双击即用。
+| `kindle` | 仅 `.kfx` | 2× | JPEG / 实验无损 PNG → `.kfx` | 保留原 KFX 目录、页序与缩略图回写 |
 
 ---
 
 ## 开发者从源码运行
 
-### 1. 安装 Python 依赖（Python 3.12+）
-
 ```bash
+# 1. 安装依赖（Python 3.12+，NVIDIA 显卡请安装对应 CUDA 版 PyTorch）
 pip install -r requirements.txt
-# NVIDIA 显卡请按本机 CUDA 版本安装对应 PyTorch CUDA wheel
-```
 
-> 如需处理 `.kfx` 文件，还需将开源的 `kfxlib`（来自 Calibre KFX Input/Output 插件，GPL v3）放入 `runtime/kfxlib/`；仅处理 `.epub / .mobi / .azw3 / .cbz` 时无需 `kfxlib`。
+# 2. 将模型权重放入 runtime/models/（详见 runtime/models/manifest.json）
+#    - realesr-animevideov3.pth
+#    - textbsr-official.pth
+#    - ch_PP-OCRv4_det_infer.onnx
+#    - 4x_MangaJaNai_1300p_V1_ESRGAN_75k.pth (可选，仅 Kindle 2x 兼容档需要)
 
-### 2. 准备模型权重
-
-将以下预训练模型放入 `runtime/models/`，文件名与 SHA-256 须与 [runtime/models/manifest.json](runtime/models/manifest.json) 和 [app/config.py](app/config.py) 一致：
-
-| 文件名 | 用途 | 上游来源 |
-| :--- | :--- | :--- |
-| `realesr-animevideov3.pth` | 平板 4× 保真画面超分 | [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (BSD-3-Clause) |
-| `textbsr-official.pth` | 4× 文字专用退化恢复（`bsrgan_text_256`） | [TextBSR](https://github.com/csxmli2016/textbsr) (CC BY-NC-SA 4.0) |
-| `ch_PP-OCRv4_det_infer.onnx` | PP-OCRv4 文字检测（仅检测） | [RapidOCR / PaddleOCR](https://github.com/RapidAI/RapidOCR) (Apache-2.0) |
-| `4x_MangaJaNai_1300p_V1_ESRGAN_75k.pth` | Kindle 2× 兼容档画面模型（可选） | [MangaJaNai](https://github.com/the-database/MangaJaNai) (CC BY-NC 4.0) |
-
-### 3. 启动界面或命令行
-
-```bash
-# 启动图形界面
+# 3. 启动 GUI 或命令行
 python app/main.pyw
-
-# 命令行单本增强（平板瘦身 WebP Q90）
 python app/worker.py --input "comic.epub" --profile tablet-q90 --device cuda
 
-# 清理早于当前配方的历史旧缓存（先干跑预演，加 -y 执行）
+# 4. 清理旧版本失效缓存（先干跑预演，加 -y 执行）
 python tools/clean_data.py --obsolete-cache
 
-# 运行快速回归测试（无需 GPU / 样本书）
+# 5. 运行 330 项快速回归测试（无需 GPU / 样本书）
 python tests/run_all.py --fast -q
 ```
 
+### 目录结构
+
+```text
+├── KFX漫画增强工具.exe     Windows 单入口启动器（缺失环境时自动引导下载）
+├── app/                   核心源码（纯相对路径，模块解耦）
+│   ├── gui.py / main.pyw  PySide6 主窗口、多格式拖拽与批量队列
+│   ├── worker.py          独立子进程（单本 / --batch 跨书复用 / 预检 / 筛选）
+│   ├── pipeline.py        三路并行编排（跨页检测预取 + 异步缓存/编码池）
+│   ├── enhance.py         双通道推理（画面 SR + PP-OCRv4 + TextBSR + 形态学融合）
+│   ├── bookio.py          多格式只读适配层（EPUB / MOBI / AZW3 / CBZ）
+│   ├── kfxio.py           KFX 容器解析、换图、缩略图同步与结构校验
+│   ├── tablet.py          平板 CBZ 顺序流式封装、像素指纹与并发校验
+│   └── cache.py / config.py / queue.py / paths.py / imageutils.py / ipc.py
+├── launcher/Program.cs    C# 启动器源码（tools/build_launcher.ps1 编译）
+├── tools/                 自动装环境、运行时自检、旧缓存清理与 Release 打包脚本
+├── tests/                 330 项自动化单元测试
+└── docs/                  使用说明、模块契约、依赖许可与画质对比图
+```
+
 ---
 
-## 界面预览
+## 更多文档与许可声明
 
-![待处理清单界面](docs/screenshots/04-待处理清单.png)
-
-更多说明请查看：
-- [使用说明](docs/使用说明.md)
-- [模块契约与架构说明](docs/模块契约.md)
-- [第三方依赖与许可说明](docs/依赖来源.md)
-
----
-
-## 许可声明
-
-本仓库自研代码采用 [MIT License](LICENSE)。外部模型权重与第三方库遵循其各自原始许可协议（特别是 `TextBSR` / `MangaJaNai` 模型的非商业条款及 `kfxlib` 的 GPL v3 协议），详见 [runtime/THIRD_PARTY.md](runtime/THIRD_PARTY.md) 与 [docs/依赖来源.md](docs/依赖来源.md)。
+- [详细使用说明](docs/使用说明.md) ｜ [模块契约与架构](docs/模块契约.md) ｜ [第三方依赖与模型许可](docs/依赖来源.md)
+- 本仓库自研源码采用 [MIT License](LICENSE)。外部模型权重与第三方库遵循各自原始协议（其中 `TextBSR` 为 CC BY-NC-SA 4.0、`MangaJaNai` 为 CC BY-NC 4.0、`kfxlib` 为 GPL v3），详见 [runtime/THIRD_PARTY.md](runtime/THIRD_PARTY.md)。
