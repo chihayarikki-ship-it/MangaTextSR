@@ -1,0 +1,68 @@
+[package]
+name = "manga-text-sr"
+version = "4.0.0"
+edition = "2024"
+description = "MangaTextSR — 漫画画面×文字双通道 4× 保真超分原生 Rust 桌面工具（零 Python，ONNX Runtime GPU 加速）"
+license = "MIT"
+
+[lib]
+name = "manga_text_sr"
+path = "src/lib.rs"
+
+[[bin]]
+name = "MangaTextSR"
+path = "src/main.rs"
+
+[[bin]]
+name = "mangatextsr-cli"
+path = "src/bin/cli.rs"
+
+[dependencies]
+# Core error handling, serialization, CLI
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+log = "0.4"
+env_logger = "0.11"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+
+# Hashing & archive & XML/HTML parsing (pure Rust, zero external libs)
+sha1 = "0.10"
+sha2 = "0.10"
+hex = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate", "deflate-zlib", "time"] }
+roxmltree = "0.20"
+quick-xml = "0.37"
+regex = "1"
+percent-encoding = "2"
+
+# Image decoding/encoding & processing
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+webp = "0.3"
+png = "0.17"
+fast_image_resize = { version = "5", features = ["image"] }
+imageproc = "0.25"
+ndarray = "0.17"
+rayon = "1.10"
+crossbeam-channel = "0.5"
+fs2 = "0.4"
+sysinfo = "0.33"
+
+# AI inference (ONNX Runtime with DirectML + CUDA support)
+ort = { version = "2.0.0-rc.10", features = ["download-binaries", "copy-dylibs", "directml", "cuda", "ndarray"] }
+
+# Native Rust GUI (egui / eframe)
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "persistence", "x11", "wayland"] }
+rfd = "0.15"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

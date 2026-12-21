@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 KFX Manga Enhancer Contributors
+Copyright (c) 2026 MangaTextSR Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,12 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Third-Party Notice:
-This repository contains only original application source code under the MIT
-License. Optional bundled third-party components and pretrained weights (such
-as kfxlib, Real-ESRGAN, TextBSR, MangaJaNai, PP-OCRv4/RapidOCR, and PySide6)
-remain subject to their respective upstream licenses. See `runtime/THIRD_PARTY.md`
-and `docs/依赖来源.md` for details.
