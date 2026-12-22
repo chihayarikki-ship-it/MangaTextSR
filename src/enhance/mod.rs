@@ -32,9 +32,16 @@ pub struct EnhanceTimings {
 }
 
 #[derive(Debug, Clone)]
+pub struct RegionOverlay {
+    pub bbox: [u32; 4],
+    pub inverted: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct EnhanceResult {
     pub image: DynamicImage,
     pub regions: Vec<[u32; 4]>,
+    pub region_overlays: Vec<RegionOverlay>,
     pub inverted_regions: usize,
     pub candidates_total: usize,
     pub mono: bool,
@@ -83,15 +90,10 @@ impl Enhancer {
         };
 
         let det_sess = if cfg.text_enable {
-            let det_threads = (std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(8)
-                / 2)
-            .clamp(4, 8);
             let s = (|| -> ort::Result<Session> {
                 let mut b = Session::builder(&env)?
                     .with_optimization_level(GraphOptimizationLevel::Level3)?
-                    .with_intra_threads(det_threads)?
+                    .with_intra_threads(4)?
                     .with_inter_threads(1)?;
                 b = b.with_execution_providers([ep::CPU::default().build()])?;
                 b.commit_from_file(&det_path)
@@ -181,6 +183,7 @@ impl Enhancer {
 
         let accepted: Vec<&TextCandidate> = candidates.iter().filter(|c| c.accepted).collect();
         let mut regions = Vec::with_capacity(accepted.len());
+        let mut region_overlays = Vec::with_capacity(accepted.len());
         let mut inverted_regions = 0usize;
         let mut text_batches = 0usize;
 
@@ -254,6 +257,10 @@ impl Enhancer {
                     let dy = (cand.bbox[1] as f32 * scale_y).round() as i32;
                     blend::paste_with_mask(&mut base, patch, &mask, dx, dy);
                     regions.push(cand.bbox);
+                    region_overlays.push(RegionOverlay {
+                        bbox: cand.bbox,
+                        inverted: cand.inverted,
+                    });
                 }
             }
         }
@@ -268,6 +275,7 @@ impl Enhancer {
         Ok(EnhanceResult {
             image: final_image,
             regions,
+            region_overlays,
             inverted_regions,
             candidates_total: candidates.len(),
             mono,
@@ -363,21 +371,20 @@ impl Enhancer {
         let (sw, sh) = strip_sz;
         let vert = sh > sw;
         let (short_s, long_s) = if vert { (sw, sh) } else { (sh, sw) };
-        // 短边按 step_base 对齐，长边步长加倍以大幅减少 DirectML 动态 shape 编译开销
-        let b_short = short_s.div_ceil(step_base) * step_base;
+        // 紧凑步长避免过度 reflect pad 膨胀计算面积（实测比粗步长快 1.5x+）
         let long_step = if long_s <= 256 {
-            step_base * 2
+            step_base
         } else {
-            step_base * 4
+            step_base * 2
         };
         let b_long = long_s.div_ceil(long_step) * long_step;
-        if vert { (b_short, b_long) } else { (b_long, b_short) }
+        if vert { (short_s, b_long) } else { (b_long, short_s) }
     }
 
     fn bucket_batch_limit(&self, bucket_sz: (u32, u32)) -> usize {
         let out_bytes =
             (bucket_sz.0 as usize) * (bucket_sz.1 as usize) * TEXT_SCALE * TEXT_SCALE * 3;
-        let mem_limit = (64 * 1024 * 1024 / out_bytes.max(1)).max(1);
+        let mem_limit = (96 * 1024 * 1024 / out_bytes.max(1)).max(1);
         config::TEXT_MAX_BATCH.min(mem_limit).max(1)
     }
 
@@ -531,9 +538,10 @@ fn build_gpu_session(
             let mut b = Session::builder(env)?
                 .with_optimization_level(GraphOptimizationLevel::Level3)?;
             b = match kind {
-                DeviceKind::DirectMl => {
-                    b.with_execution_providers([ep::DirectML::default().build().error_on_failure()])?
-                }
+                DeviceKind::DirectMl => b
+                    .with_memory_pattern(false)?
+                    .with_parallel_execution(false)?
+                    .with_execution_providers([ep::DirectML::default().build().error_on_failure()])?,
                 DeviceKind::Cuda => {
                     b.with_execution_providers([ep::CUDA::default().build().error_on_failure()])?
                 }

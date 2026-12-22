@@ -82,6 +82,33 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// 统一计算源书（单文件或散图文件夹）的确定性 SHA-256 指纹与总字节数
+pub fn source_fingerprint(path: &Path) -> Result<(String, u64)> {
+    if path.is_dir() {
+        let files = crate::book::dir::list_sorted_image_files(path)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut hasher = Sha256::new();
+        let mut total_bytes = 0u64;
+        for f in files {
+            let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let len = fs::metadata(&f)?.len();
+            total_bytes += len;
+            hasher.update(name.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(len.to_le_bytes());
+            let mut fp = File::open(&f)?;
+            std::io::copy(&mut fp, &mut hasher)?;
+            hasher.update(b"\n");
+        }
+        return Ok((hex::encode(hasher.finalize()), total_bytes));
+    }
+    let bytes = fs::metadata(path)
+        .with_context(|| format!("读取源书失败：{}", path.display()))?
+        .len();
+    let sha = sha256_file(path)?;
+    Ok((sha, bytes))
+}
+
 /// 统一 RGB 归一化后的像素 SHA-256（灰度页自动按 `(g,g,g)` 展开，流式计算零整图拷贝）
 pub fn pixel_hash(img: &DynamicImage) -> String {
     let mut hasher = Sha256::new();

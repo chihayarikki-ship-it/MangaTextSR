@@ -1,7 +1,9 @@
 //! 平板 CBZ 编码、顺序流式封装、`ComicInfo.xml` 生成与并行回读完整性校验。
 
 use crate::book::BookInfo;
-use crate::cache::{decode_png_strict, encode_png_bytes, pixel_hash, sha256_bytes, sha256_file};
+use crate::cache::{
+    decode_png_strict, encode_png_bytes, pixel_hash, sha256_bytes, source_fingerprint,
+};
 use crate::config::{self, OutputProfile};
 use anyhow::{Context, Result, bail};
 use image::DynamicImage;
@@ -309,9 +311,9 @@ pub fn verify_cbz(
     source_path: &Path,
     source_sha256_before: &str,
 ) -> Result<VerifyReport> {
-    let src_after = sha256_file(source_path)?;
+    let (src_after, _) = source_fingerprint(source_path)?;
     if src_after != source_sha256_before {
-        bail!("安全警报：原书 SHA-256 发生变化！");
+        bail!("安全警报：原书内容发生变化！");
     }
 
     let file = File::open(cbz_path)

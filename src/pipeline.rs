@@ -7,7 +7,9 @@
 //!    主线程按严格 `0..total` 页序收割并顺序流式写入暂存 `.cbz`，最后并行全量回读校验。
 
 use crate::book::{self, BookInfo};
-use crate::cache::{self, BookCache, CacheMode, encode_png_bytes, pixel_hash, sha256_file};
+use crate::cache::{
+    self, BookCache, CacheMode, encode_png_bytes, pixel_hash, sha256_file, source_fingerprint,
+};
 use crate::cbz::{self, EncodedPage, ExpectedPageRecord, StreamingCbzWriter, VerifyReport};
 use crate::config::{self, EnhanceConfig, OutputProfile};
 use crate::enhance::det::TextCandidate;
@@ -185,10 +187,7 @@ pub fn run_book(
         bail!("任务已取消");
     }
 
-    let source_bytes = fs::metadata(source)
-        .with_context(|| format!("读取源书失败：{}", source.display()))?
-        .len();
-    let source_sha256 = sha256_file(source)?;
+    let (source_sha256, source_bytes) = source_fingerprint(source)?;
 
     let book = book::open_book(source, true, enhancer.cfg.text_enable)
         .map_err(|e| anyhow::anyhow!("{e}"))?;

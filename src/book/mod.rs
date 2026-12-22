@@ -1,4 +1,5 @@
 pub mod cbz;
+pub mod dir;
 pub mod epub;
 pub mod ion;
 pub mod kfx;
@@ -179,6 +180,9 @@ pub fn open_book(
     enhancement: bool,
     text_enable: bool,
 ) -> Result<Box<dyn SourceBook>, BookError> {
+    if path.is_dir() {
+        return Ok(Box::new(dir::DirBook::open(path, enhancement, text_enable)?));
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -188,9 +192,9 @@ pub fn open_book(
         "kfx" => Ok(Box::new(kfx::KfxBook::open(path, enhancement, text_enable)?)),
         "epub" => Ok(Box::new(epub::EpubBook::open(path, enhancement, text_enable)?)),
         "mobi" | "azw3" => Ok(Box::new(mobi::MobiBook::open(path, enhancement, text_enable)?)),
-        "cbz" => Ok(Box::new(cbz::CbzBook::open(path, enhancement, text_enable)?)),
+        "cbz" | "zip" => Ok(Box::new(cbz::CbzBook::open(path, enhancement, text_enable)?)),
         _ => Err(BookError::Unsupported(format!(
-            "不支持的输入格式：{}（支持 kfx / epub / mobi / azw3 / cbz）",
+            "不支持的输入格式：{}（支持 kfx / epub / mobi / azw3 / cbz / zip 或散图文件夹）",
             path.display()
         ))),
     }

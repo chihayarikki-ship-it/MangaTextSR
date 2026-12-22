@@ -1,13 +1,16 @@
-//! 纯 Rust `egui` / `eframe` 原生桌面图形界面。
+//! 纯 Rust `egui` / `eframe` 原生桌面图形界面（含常驻 GPU 引擎与单页 1:1 滑块对比预览）。
 
 use crate::book;
 use crate::cache::{self, CacheMode, PruneReport};
 use crate::config::{self, DeviceKind, EnhanceConfig, OutputProfile};
 use crate::enhance::Enhancer;
 use crate::pipeline::{self, JobEvent, JobOptions};
+use crate::preview::{self, PreviewPayload, PreviewState};
 use crate::queue::{self, BookQueue, QueueItemStatus};
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, RichText, Stroke, Vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, RichText, Stroke, Vec2,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -30,6 +33,20 @@ enum ScanMsg {
     },
 }
 
+enum EngineCmd {
+    RunBatch {
+        pending: Vec<(u64, PathBuf)>,
+        device: DeviceKind,
+        opts: JobOptions,
+        cancel: Arc<AtomicBool>,
+    },
+    PreviewPage {
+        source: PathBuf,
+        page_1based: usize,
+        device: DeviceKind,
+    },
+}
+
 enum WorkerMsg {
     Event(JobEvent),
     BatchFinished {
@@ -37,6 +54,8 @@ enum WorkerMsg {
         failed: usize,
         cancelled: bool,
     },
+    PreviewReady(Box<PreviewPayload>),
+    PreviewError(String),
     InitError(String),
 }
 
@@ -51,7 +70,8 @@ pub struct MangaGuiApp {
     running: bool,
     scanning: bool,
     cancel_flag: Arc<AtomicBool>,
-    worker_rx: Option<Receiver<WorkerMsg>>,
+    engine_tx: Sender<EngineCmd>,
+    worker_rx: Receiver<WorkerMsg>,
     scan_rx: Option<Receiver<ScanMsg>>,
 
     current_title: String,
@@ -67,15 +87,138 @@ pub struct MangaGuiApp {
     show_logs: bool,
     logs: Vec<String>,
 
+    // 单页 1:1 滑块对比预览状态
+    preview: PreviewState,
+
     // 二次确认弹窗状态
     pending_overwrite_confirm: Option<Vec<PathBuf>>,
     pending_prune_confirm: Option<PruneReport>,
+}
+
+fn spawn_resident_engine(ctx: egui::Context) -> (Sender<EngineCmd>, Receiver<WorkerMsg>) {
+    let (cmd_tx, cmd_rx): (Sender<EngineCmd>, Receiver<EngineCmd>) = unbounded();
+    let (msg_tx, msg_rx): (Sender<WorkerMsg>, Receiver<WorkerMsg>) = unbounded();
+
+    thread::spawn(move || {
+        // 懒加载常驻 Enhancer：预览与批量任务共享，设备切换时自动重建
+        let mut cached: Option<(DeviceKind, Enhancer)> = None;
+
+        let ensure_engine = |cached: &mut Option<(DeviceKind, Enhancer)>,
+                             want: DeviceKind,
+                             tx: &Sender<WorkerMsg>,
+                             ctx: &egui::Context|
+         -> Result<(), String> {
+            let need_new = match cached {
+                Some((dev, _)) if *dev == want => false,
+                _ => true,
+            };
+            if need_new {
+                *cached = None;
+                let mut cfg = EnhanceConfig::default();
+                cfg.device = want;
+                match Enhancer::new(cfg) {
+                    Ok(e) => {
+                        let _ = tx.send(WorkerMsg::Event(JobEvent::Log(format!(
+                            "ONNX Runtime 推理引擎已就绪（后端={}，FP16 加速）",
+                            e.device_label
+                        ))));
+                        ctx.request_repaint();
+                        *cached = Some((want, e));
+                        Ok(())
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            } else {
+                Ok(())
+            }
+        };
+
+        while let Ok(cmd) = cmd_rx.recv() {
+            match cmd {
+                EngineCmd::PreviewPage {
+                    source,
+                    page_1based,
+                    device,
+                } => {
+                    if let Err(err) = ensure_engine(&mut cached, device, &msg_tx, &ctx) {
+                        let _ = msg_tx.send(WorkerMsg::PreviewError(err));
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    let (_, enh) = cached.as_mut().unwrap();
+                    match preview::compute_page_preview(&source, page_1based, enh) {
+                        Ok(payload) => {
+                            let _ = msg_tx.send(WorkerMsg::PreviewReady(Box::new(payload)));
+                        }
+                        Err(e) => {
+                            let _ = msg_tx.send(WorkerMsg::PreviewError(e.to_string()));
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                EngineCmd::RunBatch {
+                    pending,
+                    device,
+                    opts,
+                    cancel,
+                } => {
+                    if let Err(err) = ensure_engine(&mut cached, device, &msg_tx, &ctx) {
+                        let _ = msg_tx.send(WorkerMsg::InitError(err));
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    let (_, enh) = cached.as_mut().unwrap();
+                    let mut done = 0usize;
+                    let mut failed = 0usize;
+                    let mut cancelled = false;
+
+                    for (item_id, source) in pending {
+                        if cancel.load(Ordering::Relaxed) {
+                            cancelled = true;
+                            break;
+                        }
+                        let tx_ev = msg_tx.clone();
+                        let ctx_ev = ctx.clone();
+                        let mut emit = move |ev: JobEvent| {
+                            let _ = tx_ev.send(WorkerMsg::Event(ev));
+                            ctx_ev.request_repaint();
+                        };
+                        match pipeline::run_book(&source, enh, &opts, &cancel, item_id, &mut emit) {
+                            Ok(_) => done += 1,
+                            Err(e) => {
+                                if cancel.load(Ordering::Relaxed) {
+                                    cancelled = true;
+                                    break;
+                                }
+                                failed += 1;
+                                let _ = msg_tx.send(WorkerMsg::Event(JobEvent::BookFailed {
+                                    item_id,
+                                    source,
+                                    error: e.to_string(),
+                                }));
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                    let _ = msg_tx.send(WorkerMsg::BatchFinished {
+                        done,
+                        failed,
+                        cancelled,
+                    });
+                    ctx.request_repaint();
+                }
+            }
+        }
+    });
+
+    (cmd_tx, msg_rx)
 }
 
 impl MangaGuiApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_paths: Vec<PathBuf>) -> Self {
         install_chinese_fonts(&cc.egui_ctx);
         apply_clean_style(&cc.egui_ctx);
+        let (engine_tx, worker_rx) = spawn_resident_engine(cc.egui_ctx.clone());
 
         let mut app = Self {
             queue: BookQueue::new(),
@@ -87,7 +230,8 @@ impl MangaGuiApp {
             running: false,
             scanning: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),
-            worker_rx: None,
+            engine_tx,
+            worker_rx,
             scan_rx: None,
             current_title: String::new(),
             current_page: 0,
@@ -96,15 +240,17 @@ impl MangaGuiApp {
             current_regions: 0,
             current_inverted: 0,
             verifying: false,
-            status_line: "拖入漫画文件（KFX / EPUB / MOBI / AZW3 / CBZ）或文件夹即可开始".into(),
+            status_line:
+                "拖入漫画文件（KFX / EPUB / MOBI / AZW3 / CBZ / ZIP）或散图文件夹即可开始".into(),
             last_output_dir: None,
             show_logs: false,
             logs: Vec::new(),
+            preview: PreviewState::default(),
             pending_overwrite_confirm: None,
             pending_prune_confirm: None,
         };
         app.push_log(format!(
-            "{} v{} 就绪（零 Python · 原生 Rust + ONNX Runtime GPU 加速）",
+            "{} v{} 就绪（零 Python · FP16 轻量化 · 支持单页 1:1 滑块对比预览）",
             config::APP_NAME,
             config::APP_VERSION
         ));
@@ -120,6 +266,20 @@ impl MangaGuiApp {
             self.logs.drain(0..200);
         }
         self.logs.push(s);
+    }
+
+    fn request_preview(&mut self, source: PathBuf, page_1based: usize) {
+        if self.running || self.preview.loading {
+            return;
+        }
+        self.preview.loading = true;
+        self.preview.error = None;
+        self.preview.page_input = page_1based;
+        let _ = self.engine_tx.send(EngineCmd::PreviewPage {
+            source,
+            page_1based,
+            device: self.device,
+        });
     }
 
     fn enqueue_paths(&mut self, ctx: &egui::Context, raw_paths: Vec<PathBuf>) {
@@ -140,7 +300,7 @@ impl MangaGuiApp {
             }
         }
         if dup > 0 {
-            self.push_log(format!("已跳过 {dup} 个已在队列中的重复文件"));
+            self.push_log(format!("已跳过 {dup} 个已在队列中的重复项"));
         }
         if to_scan.is_empty() {
             return;
@@ -148,7 +308,7 @@ impl MangaGuiApp {
 
         let total_scanned = to_scan.len();
         self.scanning = true;
-        self.status_line = format!("正在检查 {total_scanned} 本源书是否为漫画…");
+        self.status_line = format!("正在检查 {total_scanned} 项源书是否为可增强漫画…");
         let (tx, rx): (Sender<ScanMsg>, Receiver<ScanMsg>) = unbounded();
         self.scan_rx = Some(rx);
         let ctx_clone = ctx.clone();
@@ -158,10 +318,15 @@ impl MangaGuiApp {
                 match book::open_book(&path, true, true) {
                     Ok(b) => {
                         let info = b.info();
+                        let fmt_badge = if info.format == "dir" {
+                            "散图".to_string()
+                        } else {
+                            info.format.to_ascii_uppercase()
+                        };
                         let _ = tx.send(ScanMsg::Scanned {
                             source: path,
                             title: info.title.clone(),
-                            format: info.format.to_ascii_uppercase(),
+                            format: fmt_badge,
                             pages: info.pages,
                         });
                     }
@@ -179,17 +344,16 @@ impl MangaGuiApp {
         });
     }
 
-    fn try_start_batch(&mut self, ctx: &egui::Context, confirmed_overwrite: bool) {
-        if self.running {
+    fn try_start_batch(&mut self, confirmed_overwrite: bool) {
+        if self.running || self.preview.loading {
             return;
         }
         let pending = self.queue.pending_sources();
         if pending.is_empty() {
-            self.status_line = "没有待处理的漫画，请先拖入或选择文件".into();
+            self.status_line = "没有待处理的漫画，请先拖入或选择文件/文件夹".into();
             return;
         }
 
-        // 若未勾选强制覆盖，检查是否存在同名输出文件并弹窗确认
         if !self.force_overwrite && !confirmed_overwrite {
             let opts_probe = JobOptions {
                 output_dir: self.output_dir.clone(),
@@ -216,9 +380,6 @@ impl MangaGuiApp {
         self.current_inverted = 0;
         self.cancel_flag = Arc::new(AtomicBool::new(false));
 
-        let cancel = Arc::clone(&self.cancel_flag);
-        let mut cfg = EnhanceConfig::default();
-        cfg.device = self.device;
         let opts = JobOptions {
             output_dir: self.output_dir.clone(),
             output_path: None,
@@ -232,11 +393,7 @@ impl MangaGuiApp {
             cache_root: None,
         };
 
-        let (tx, rx): (Sender<WorkerMsg>, Receiver<WorkerMsg>) = unbounded();
-        self.worker_rx = Some(rx);
-        let ctx_clone = ctx.clone();
-
-        self.status_line = "正在初始化显卡推理引擎并加载 ONNX 模型…".into();
+        self.status_line = "正在准备显卡推理引擎…".into();
         self.push_log(format!(
             "启动批量任务：{} 本书 | 档位={} | 设备={}",
             pending.len(),
@@ -244,66 +401,15 @@ impl MangaGuiApp {
             self.device.as_str()
         ));
 
-        thread::spawn(move || {
-            let mut enhancer = match Enhancer::new(cfg) {
-                Ok(e) => e,
-                Err(e) => {
-                    let _ = tx.send(WorkerMsg::InitError(e.to_string()));
-                    ctx_clone.request_repaint();
-                    return;
-                }
-            };
-            let _ = tx.send(WorkerMsg::Event(JobEvent::Log(format!(
-                "ONNX Runtime 推理引擎已就绪（后端={}）",
-                enhancer.device_label
-            ))));
-            ctx_clone.request_repaint();
-
-            let mut done = 0usize;
-            let mut failed = 0usize;
-            let mut cancelled = false;
-
-            for (item_id, source) in pending {
-                if cancel.load(Ordering::Relaxed) {
-                    cancelled = true;
-                    break;
-                }
-                let tx_ev = tx.clone();
-                let ctx_ev = ctx_clone.clone();
-                let mut emit = move |ev: JobEvent| {
-                    let _ = tx_ev.send(WorkerMsg::Event(ev));
-                    ctx_ev.request_repaint();
-                };
-                match pipeline::run_book(&source, &mut enhancer, &opts, &cancel, item_id, &mut emit) {
-                    Ok(_) => {
-                        done += 1;
-                    }
-                    Err(e) => {
-                        if cancel.load(Ordering::Relaxed) {
-                            cancelled = true;
-                            break;
-                        }
-                        failed += 1;
-                        let _ = tx.send(WorkerMsg::Event(JobEvent::BookFailed {
-                            item_id,
-                            source,
-                            error: e.to_string(),
-                        }));
-                        ctx_clone.request_repaint();
-                    }
-                }
-            }
-            let _ = tx.send(WorkerMsg::BatchFinished {
-                done,
-                failed,
-                cancelled,
-            });
-            ctx_clone.request_repaint();
+        let _ = self.engine_tx.send(EngineCmd::RunBatch {
+            pending,
+            device: self.device,
+            opts,
+            cancel: Arc::clone(&self.cancel_flag),
         });
     }
 
-    fn poll_background(&mut self) {
-        // 1. 轮询文件扫描结果
+    fn poll_background(&mut self, ctx: &egui::Context) {
         let mut scan_done = false;
         let scan_msgs: Vec<ScanMsg> = self
             .scan_rx
@@ -333,7 +439,8 @@ impl MangaGuiApp {
                 ScanMsg::Done { total_scanned } => {
                     scan_done = true;
                     let (p, _, _, _) = self.queue.counts();
-                    self.status_line = format!("检查完成（共检查 {total_scanned} 项，当前待处理 {p} 本）");
+                    self.status_line =
+                        format!("检查完成（共检查 {total_scanned} 项，当前待处理 {p} 本）");
                 }
             }
         }
@@ -342,20 +449,30 @@ impl MangaGuiApp {
             self.scan_rx = None;
         }
 
-        // 2. 轮询增强工作线程事件
-        let mut worker_done = false;
-        let worker_msgs: Vec<WorkerMsg> = self
-            .worker_rx
-            .as_ref()
-            .map(|rx| rx.try_iter().collect())
-            .unwrap_or_default();
+        let worker_msgs: Vec<WorkerMsg> = self.worker_rx.try_iter().collect();
         for msg in worker_msgs {
             match msg {
                 WorkerMsg::InitError(err) => {
                     self.running = false;
-                    worker_done = true;
                     self.status_line = format!("引擎初始化失败：{err}");
                     self.push_log(format!("❌ 引擎初始化失败：{err}"));
+                }
+                WorkerMsg::PreviewReady(payload) => {
+                    self.push_log(format!(
+                        "单页预览就绪：《{}》第 {}/{} 页（{:.2}s，文字 {} 处含反色 {}）",
+                        payload.title,
+                        payload.page_1based,
+                        payload.total_pages,
+                        payload.elapsed_s,
+                        payload.overlays.len(),
+                        payload.inverted_count
+                    ));
+                    self.preview.apply_payload(ctx, *payload);
+                }
+                WorkerMsg::PreviewError(err) => {
+                    self.preview.loading = false;
+                    self.preview.error = Some(err.clone());
+                    self.push_log(format!("❌ 预览失败：{err}"));
                 }
                 WorkerMsg::Event(ev) => match ev {
                     JobEvent::BookStarted {
@@ -448,7 +565,6 @@ impl MangaGuiApp {
                 } => {
                     self.running = false;
                     self.verifying = false;
-                    worker_done = true;
                     self.status_line = if cancelled {
                         format!("已停止：完成 {done} 本，失败 {failed} 本（断点缓存已保留）")
                     } else if failed > 0 {
@@ -459,17 +575,13 @@ impl MangaGuiApp {
                 }
             }
         }
-        if worker_done {
-            self.worker_rx = None;
-        }
     }
 }
 
 impl eframe::App for MangaGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_background();
+        self.poll_background(ctx);
 
-        // 支持直接向窗口拖放文件/文件夹
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -484,7 +596,11 @@ impl eframe::App for MangaGuiApp {
 
         // 顶部栏
         egui::TopBottomPanel::top("top_header")
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(248, 250, 252)).inner_margin(egui::Margin::symmetric(16, 12)))
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(248, 250, 252))
+                    .inner_margin(egui::Margin::symmetric(16, 12)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
@@ -495,9 +611,11 @@ impl eframe::App for MangaGuiApp {
                                 .color(Color32::from_rgb(15, 23, 42)),
                         );
                         ui.label(
-                            RichText::new("漫画画面×文字双通道 4× 超分 · KFX / EPUB / MOBI / AZW3 / CBZ → 高清 CBZ")
-                                .size(12.0)
-                                .color(Color32::from_rgb(100, 116, 139)),
+                            RichText::new(
+                                "漫画画面×文字双通道 4× 超分 · KFX / EPUB / MOBI / AZW3 / CBZ / ZIP / 散图文件夹 → 高清 CBZ",
+                            )
+                            .size(12.0)
+                            .color(Color32::from_rgb(100, 116, 139)),
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -536,7 +654,6 @@ impl eframe::App for MangaGuiApp {
                     .inner_margin(egui::Margin::symmetric(16, 12)),
             )
             .show(ctx, |ui| {
-                // 制作选项行
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("画质档位：").strong());
                     egui::ComboBox::from_id_salt("profile_combo")
@@ -605,7 +722,6 @@ impl eframe::App for MangaGuiApp {
                 });
 
                 ui.add_space(8.0);
-                // 进度条 + 主按钮行
                 ui.horizontal(|ui| {
                     let frac = if self.current_total > 0 {
                         (self.current_page as f32 / self.current_total as f32).clamp(0.0, 1.0)
@@ -645,10 +761,13 @@ impl eframe::App for MangaGuiApp {
                             .fill(Color32::from_rgb(37, 99, 235))
                             .min_size(Vec2::new(130.0, 32.0));
                             if ui
-                                .add_enabled(pending > 0 && !self.scanning, btn)
+                                .add_enabled(
+                                    pending > 0 && !self.scanning && !self.preview.loading,
+                                    btn,
+                                )
                                 .clicked()
                             {
-                                self.try_start_batch(ctx, false);
+                                self.try_start_batch(false);
                             }
                         }
                     });
@@ -699,9 +818,12 @@ impl eframe::App for MangaGuiApp {
 
         // 中央主区域：拖拽区 + 书目队列
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::WHITE).inner_margin(egui::Margin::same(16)))
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::WHITE)
+                    .inner_margin(egui::Margin::same(16)),
+            )
             .show(ctx, |ui| {
-                // 拖拽 + 按钮工具栏
                 let border_color = if hovering_files {
                     Color32::from_rgb(37, 99, 235)
                 } else {
@@ -714,7 +836,10 @@ impl eframe::App for MangaGuiApp {
                 };
                 egui::Frame::NONE
                     .fill(bg_color)
-                    .stroke(Stroke::new(if hovering_files { 2.0_f32 } else { 1.0_f32 }, border_color))
+                    .stroke(Stroke::new(
+                        if hovering_files { 2.0_f32 } else { 1.0_f32 },
+                        border_color,
+                    ))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(egui::Margin::symmetric(16, 12))
                     .show(ui, |ui| {
@@ -723,7 +848,7 @@ impl eframe::App for MangaGuiApp {
                                 RichText::new(if hovering_files {
                                     "松开鼠标即可加入增强队列"
                                 } else {
-                                    "直接把漫画文件或文件夹拖到这里（支持 KFX / EPUB / MOBI / AZW3 / CBZ）"
+                                    "拖入漫画文件（KFX / EPUB / MOBI / AZW3 / CBZ / ZIP）或散图文件夹 / 书库目录"
                                 })
                                 .color(if hovering_files {
                                     Color32::from_rgb(29, 78, 216)
@@ -745,7 +870,10 @@ impl eframe::App for MangaGuiApp {
                                     .clicked()
                                 {
                                     if let Some(files) = rfd::FileDialog::new()
-                                        .add_filter("漫画电子书", &["kfx", "epub", "mobi", "azw3", "cbz"])
+                                        .add_filter(
+                                            "漫画电子书 / 归档",
+                                            &["kfx", "epub", "mobi", "azw3", "cbz", "zip"],
+                                        )
                                         .pick_files()
                                     {
                                         self.enqueue_paths(ctx, files);
@@ -757,7 +885,6 @@ impl eframe::App for MangaGuiApp {
 
                 ui.add_space(10.0);
 
-                // 队列操作栏
                 let (pending, done, failed, cancelled) = self.queue.counts();
                 ui.horizontal(|ui| {
                     ui.label(
@@ -773,7 +900,10 @@ impl eframe::App for MangaGuiApp {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add_enabled(!self.running && !self.queue.items.is_empty(), egui::Button::new("清空列表"))
+                            .add_enabled(
+                                !self.running && !self.queue.items.is_empty(),
+                                egui::Button::new("清空列表"),
+                            )
                             .clicked()
                         {
                             self.queue.clear_non_running();
@@ -791,9 +921,9 @@ impl eframe::App for MangaGuiApp {
 
                 ui.add_space(6.0);
 
-                // 书目列表滚动区
                 let mut remove_id: Option<u64> = None;
                 let mut open_path: Option<PathBuf> = None;
+                let mut preview_target: Option<(PathBuf, String, usize)> = None;
 
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -808,9 +938,11 @@ impl eframe::App for MangaGuiApp {
                                 );
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new("自动识别漫画与纯文字书，原文件只读绝不修改")
-                                        .size(12.5)
-                                        .color(Color32::from_rgb(148, 163, 184)),
+                                    RichText::new(
+                                        "加入后可点「预览对比」即时试跑单页 1:1 滑块看画质与体积，满意再批量开始",
+                                    )
+                                    .size(12.5)
+                                    .color(Color32::from_rgb(148, 163, 184)),
                                 );
                             });
                         } else {
@@ -822,7 +954,6 @@ impl eframe::App for MangaGuiApp {
                                     .inner_margin(egui::Margin::symmetric(12, 8))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            // 格式标签
                                             egui::Frame::NONE
                                                 .fill(Color32::from_rgb(224, 231, 255))
                                                 .corner_radius(CornerRadius::same(4))
@@ -864,39 +995,57 @@ impl eframe::App for MangaGuiApp {
                                                 ui.label(
                                                     RichText::new(sub)
                                                         .size(11.5)
-                                                        .color(if item.status == QueueItemStatus::Failed {
-                                                            Color32::from_rgb(185, 28, 28)
-                                                        } else {
-                                                            Color32::from_rgb(100, 116, 139)
-                                                        }),
+                                                        .color(
+                                                            if item.status == QueueItemStatus::Failed {
+                                                                Color32::from_rgb(185, 28, 28)
+                                                            } else {
+                                                                Color32::from_rgb(100, 116, 139)
+                                                            },
+                                                        ),
                                                 );
                                             });
 
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                if item.status != QueueItemStatus::Running
-                                                    && ui.button("移除").clicked()
-                                                {
-                                                    remove_id = Some(item.id);
-                                                }
-                                                if let Some(ref out) = item.output {
-                                                    if ui.button("定位文件").clicked() {
-                                                        open_path = Some(out.clone());
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if item.status != QueueItemStatus::Running
+                                                        && ui.button("移除").clicked()
+                                                    {
+                                                        remove_id = Some(item.id);
                                                     }
-                                                }
-                                                let (bg, fg) = status_colors(item.status);
-                                                egui::Frame::NONE
-                                                    .fill(bg)
-                                                    .corner_radius(CornerRadius::same(4))
-                                                    .inner_margin(egui::Margin::symmetric(8, 2))
-                                                    .show(ui, |ui| {
-                                                        ui.label(
-                                                            RichText::new(item.status.label())
-                                                                .size(11.5)
-                                                                .strong()
-                                                                .color(fg),
-                                                        );
-                                                    });
-                                            });
+                                                    if ui
+                                                        .add_enabled(
+                                                            !self.running && !self.preview.loading,
+                                                            egui::Button::new("预览对比"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        preview_target = Some((
+                                                            item.source.clone(),
+                                                            item.title.clone(),
+                                                            item.pages,
+                                                        ));
+                                                    }
+                                                    if let Some(ref out) = item.output {
+                                                        if ui.button("定位文件").clicked() {
+                                                            open_path = Some(out.clone());
+                                                        }
+                                                    }
+                                                    let (bg, fg) = status_colors(item.status);
+                                                    egui::Frame::NONE
+                                                        .fill(bg)
+                                                        .corner_radius(CornerRadius::same(4))
+                                                        .inner_margin(egui::Margin::symmetric(8, 2))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new(item.status.label())
+                                                                    .size(11.5)
+                                                                    .strong()
+                                                                    .color(fg),
+                                                            );
+                                                        });
+                                                },
+                                            );
                                         });
                                     });
                                 ui.add_space(6.0);
@@ -910,7 +1059,18 @@ impl eframe::App for MangaGuiApp {
                 if let Some(p) = open_path {
                     reveal_file_in_explorer(&p);
                 }
+                if let Some((src, title, pages)) = preview_target {
+                    let target_page = self.preview.open_for(src.clone(), title, pages);
+                    if self.preview.loaded_page != Some(target_page) {
+                        self.request_preview(src, target_page);
+                    }
+                }
             });
+
+        // 单页 1:1 滑块对比预览浮窗
+        if let Some((src, page_no)) = self.preview.show(ctx, self.running) {
+            self.request_preview(src, page_no);
+        }
 
         // 弹窗 1：覆盖确认
         if let Some(existing) = self.pending_overwrite_confirm.clone() {
@@ -938,7 +1098,7 @@ impl eframe::App for MangaGuiApp {
                     ui.horizontal(|ui| {
                         if ui.button("覆盖并开始").clicked() {
                             self.pending_overwrite_confirm = None;
-                            self.try_start_batch(ctx, true);
+                            self.try_start_batch(true);
                         }
                         if ui.button("取消").clicked() {
                             self.pending_overwrite_confirm = None;
@@ -994,8 +1154,8 @@ pub fn run_gui(initial_paths: Vec<PathBuf>) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("{} v{}", config::APP_NAME, config::APP_VERSION))
-            .with_inner_size([920.0, 680.0])
-            .with_min_inner_size([760.0, 520.0])
+            .with_inner_size([960.0, 690.0])
+            .with_min_inner_size([780.0, 540.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };
@@ -1055,11 +1215,26 @@ fn device_label(d: DeviceKind) -> &'static str {
 
 fn status_colors(s: QueueItemStatus) -> (Color32, Color32) {
     match s {
-        QueueItemStatus::Pending => (Color32::from_rgb(241, 245, 249), Color32::from_rgb(71, 85, 105)),
-        QueueItemStatus::Running => (Color32::from_rgb(219, 234, 254), Color32::from_rgb(29, 78, 216)),
-        QueueItemStatus::Done => (Color32::from_rgb(220, 252, 231), Color32::from_rgb(21, 128, 61)),
-        QueueItemStatus::Failed => (Color32::from_rgb(254, 226, 226), Color32::from_rgb(185, 28, 28)),
-        QueueItemStatus::Cancelled => (Color32::from_rgb(254, 243, 199), Color32::from_rgb(180, 83, 9)),
+        QueueItemStatus::Pending => (
+            Color32::from_rgb(241, 245, 249),
+            Color32::from_rgb(71, 85, 105),
+        ),
+        QueueItemStatus::Running => (
+            Color32::from_rgb(219, 234, 254),
+            Color32::from_rgb(29, 78, 216),
+        ),
+        QueueItemStatus::Done => (
+            Color32::from_rgb(220, 252, 231),
+            Color32::from_rgb(21, 128, 61),
+        ),
+        QueueItemStatus::Failed => (
+            Color32::from_rgb(254, 226, 226),
+            Color32::from_rgb(185, 28, 28),
+        ),
+        QueueItemStatus::Cancelled => (
+            Color32::from_rgb(254, 243, 199),
+            Color32::from_rgb(180, 83, 9),
+        ),
     }
 }
 

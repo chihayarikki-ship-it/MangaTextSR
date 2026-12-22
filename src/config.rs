@@ -1,15 +1,15 @@
 use serde::{Deserialize, Serialize};
 
 pub const APP_NAME: &str = "MangaTextSR";
-pub const APP_VERSION: &str = "4.0.0";
-pub const PIPELINE_VERSION: &str = "4.0.0";
+pub const APP_VERSION: &str = "4.1.0";
+pub const PIPELINE_VERSION: &str = "4.1.0";
 
 pub const ART_MODEL_FILE: &str = "realesr-animevideov3.onnx";
 pub const ART_MODEL_SHA256: &str =
-    "da431cf0705359e2d9f412495f7cca96ab6058689ddd1c6c49dcd7eeeb87a733";
+    "6fb33e66c0458c1ae3d40387c3e061f788f63e757a7b66b679b9d73cb38551f5";
 pub const TEXT_MODEL_FILE: &str = "textbsr-official.onnx";
 pub const TEXT_MODEL_SHA256: &str =
-    "3348d400cc23f32a4489c4087f76cf9814a50d0e386e55bd5047da8f9bfdd1bd";
+    "8f4354e5c1586ea3717d638d2faa11d9e673e1f0f3e0c2543a01abc6b2da4c39";
 pub const DET_MODEL_FILE: &str = "ch_PP-OCRv4_det_infer.onnx";
 pub const DET_MODEL_SHA256: &str =
     "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9";

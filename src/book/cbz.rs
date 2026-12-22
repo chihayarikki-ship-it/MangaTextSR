@@ -139,6 +139,13 @@ impl CbzBook {
             .unwrap_or("CBZ")
             .to_string();
 
+        let fmt_label = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .filter(|s| s == "zip")
+            .unwrap_or_else(|| "cbz".into());
+
         Ok(CbzBook {
             path: path.to_path_buf(),
             info: BookInfo {
@@ -152,7 +159,7 @@ impl CbzBook {
                 authors: writer,
                 language,
                 reading_direction: direction,
-                format: "cbz".into(),
+                format: fmt_label,
             },
             pages,
         })

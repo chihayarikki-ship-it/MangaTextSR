@@ -50,25 +50,60 @@ pub struct AddPathsSummary {
     pub skipped_unsupported: usize,
 }
 
-/// 展开用户拖入或选择的文件与文件夹（文件夹仅扫描本层，不递归子目录以免误扫输出目录）
+/// 智能三级目录判定与输入路径展开：
+/// 1. 本层包含支持的电子书（.kfx / .epub / .mobi / .azw3 / .cbz / .zip）→ 展开加入这些电子书；
+/// 2. 否则本层包含 >= 3 张有效图片 → 将该目录本身识别为单本散图漫画；
+/// 3. 否则扫描一级子目录（跳过名为 `CBZ` 或隐藏目录），每个含 >= 3 张图片的目录识别为一卷散图漫画。
 pub fn expand_input_paths(inputs: &[PathBuf]) -> (Vec<PathBuf>, usize, usize) {
-    let mut files = Vec::new();
+    let mut items = Vec::new();
     let mut skipped_outputs = 0usize;
     let mut skipped_unsupported = 0usize;
 
     for p in inputs {
         if p.is_dir() {
-            if let Ok(rd) = fs::read_dir(p) {
-                let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-                children.sort();
-                for child in children {
-                    if !child.is_file() {
-                        continue;
-                    }
+            let Ok(rd) = fs::read_dir(p) else {
+                skipped_unsupported += 1;
+                continue;
+            };
+            let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            children.sort();
+
+            // 第 1 级：本层电子书文件
+            let mut ebooks = Vec::new();
+            let mut image_count = 0usize;
+            let mut subdirs = Vec::new();
+
+            for child in children {
+                let name = child
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+                if name.starts_with('.') {
+                    continue;
+                }
+                if child.is_file() {
                     if paths::looks_like_output(&child) {
                         skipped_outputs += 1;
                     } else if paths::is_supported_input(&child) {
-                        files.push(child);
+                        ebooks.push(child);
+                    } else if paths::is_supported_image(&child) {
+                        image_count += 1;
+                    }
+                } else if child.is_dir() && !name.eq_ignore_ascii_case("cbz") {
+                    subdirs.push(child);
+                }
+            }
+
+            if !ebooks.is_empty() {
+                items.extend(ebooks);
+            } else if image_count >= 3 {
+                // 第 2 级：本层就是单本散图漫画目录
+                items.push(p.clone());
+            } else {
+                // 第 3 级：扫描一级子目录里的散图卷
+                for sub in subdirs {
+                    if count_dir_images(&sub) >= 3 {
+                        items.push(sub);
                     }
                 }
             }
@@ -76,7 +111,7 @@ pub fn expand_input_paths(inputs: &[PathBuf]) -> (Vec<PathBuf>, usize, usize) {
             if paths::looks_like_output(p) {
                 skipped_outputs += 1;
             } else if paths::is_supported_input(p) {
-                files.push(p.clone());
+                items.push(p.clone());
             } else {
                 skipped_unsupported += 1;
             }
@@ -84,7 +119,20 @@ pub fn expand_input_paths(inputs: &[PathBuf]) -> (Vec<PathBuf>, usize, usize) {
             skipped_unsupported += 1;
         }
     }
-    (files, skipped_outputs, skipped_unsupported)
+    (items, skipped_outputs, skipped_unsupported)
+}
+
+fn count_dir_images(dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|e| {
+            let p = e.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            p.is_file() && !name.starts_with('.') && paths::is_supported_image(&p)
+        })
+        .count()
 }
 
 pub fn norm_key(path: &Path) -> String {

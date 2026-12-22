@@ -1,17 +1,20 @@
 [
   {
     "file": "realesr-animevideov3.onnx",
-    "sha256": "da431cf0705359e2d9f412495f7cca96ab6058689ddd1c6c49dcd7eeeb87a733",
-    "bytes": 2497296
+    "sha256": "6fb33e66c0458c1ae3d40387c3e061f788f63e757a7b66b679b9d73cb38551f5",
+    "bytes": 1252936,
+    "precision": "fp16"
   },
   {
     "file": "textbsr-official.onnx",
-    "sha256": "3348d400cc23f32a4489c4087f76cf9814a50d0e386e55bd5047da8f9bfdd1bd",
-    "bytes": 67054379
+    "sha256": "8f4354e5c1586ea3717d638d2faa11d9e673e1f0f3e0c2543a01abc6b2da4c39",
+    "bytes": 33663414,
+    "precision": "fp16"
   },
   {
     "file": "ch_PP-OCRv4_det_infer.onnx",
     "sha256": "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
-    "bytes": 4745517
+    "bytes": 4745517,
+    "precision": "fp32"
   }
 ]

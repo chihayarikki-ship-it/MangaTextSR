@@ -147,3 +147,37 @@ fn test_queue_and_output_lock() {
     let _g = OutputPathLock::acquire(&lock_target).unwrap();
     assert!(OutputPathLock::acquire(&lock_target).is_err());
 }
+
+#[test]
+fn test_smart_three_level_dir_expansion() {
+    let tmp = tempdir().unwrap();
+
+    // 第 2 级：单本散图目录（>=3 张图）
+    let single_vol = tmp.path().join("SingleVol");
+    fs::create_dir_all(&single_vol).unwrap();
+    for i in 1..=3 {
+        fs::write(single_vol.join(format!("{i:03}.jpg")), b"img").unwrap();
+    }
+    let (res2, _, _) = queue::expand_input_paths(&[single_vol.clone()]);
+    assert_eq!(res2, vec![single_vol.clone()]);
+
+    // 第 3 级：父目录下有多个散图子卷 + 一个 CBZ 输出目录（CBZ 必须被跳过）
+    let shelf = tmp.path().join("MangaShelf");
+    let v1 = shelf.join("Vol01");
+    let v2 = shelf.join("Vol02");
+    let out_cbz_dir = shelf.join("CBZ");
+    let tiny = shelf.join("OnlyTwoImgs");
+    for d in [&v1, &v2, &out_cbz_dir, &tiny] {
+        fs::create_dir_all(d).unwrap();
+    }
+    for i in 1..=3 {
+        fs::write(v1.join(format!("{i}.png")), b"img").unwrap();
+        fs::write(v2.join(format!("{i}.webp")), b"img").unwrap();
+        fs::write(out_cbz_dir.join(format!("{i}.png")), b"img").unwrap();
+    }
+    fs::write(tiny.join("1.jpg"), b"img").unwrap();
+    fs::write(tiny.join("2.jpg"), b"img").unwrap();
+
+    let (res3, _, _) = queue::expand_input_paths(&[shelf]);
+    assert_eq!(res3, vec![v1, v2]);
+}

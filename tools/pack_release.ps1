@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "4.0.0"
+    [string]$Version = "4.1.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,8 +37,9 @@ MangaTextSR v$Version (Windows x64 绿色免安装版 · 纯 Rust 原生 GPU 加
 【快速上手】
 1. 完整解压本压缩包到任意目录（不要在压缩包内直接运行）。
 2. 双击 MangaTextSR.exe 打开桌面窗口。
-3. 把漫画文件（KFX / EPUB / MOBI / AZW3 / CBZ）或文件夹直接拖进窗口。
-4. 选择画质档位，点击「开始增强」即可。默认输出到原书同级 CBZ 文件夹，原书只读绝不修改。
+3. 把漫画文件（KFX / EPUB / MOBI / AZW3 / CBZ / ZIP）或散图文件夹 / 书库目录直接拖进窗口。
+4. 可随时点击任一书目的「预览对比」，即时试跑单页 1:1 滑块对比原图 vs 增强 / 无损 PNG vs WebP Q90 体积与画质。
+5. 选择画质档位，点击「开始增强」即可。默认输出到原书同级 CBZ 文件夹，原书只读绝不修改。
 
 【无需 Python · 全显卡通用】
 - 本版本为 100% 原生 Rust + ONNX Runtime (DirectML)，零 Python、免联网下载。

@@ -1,10 +1,12 @@
 use image::{ImageFormat, Rgb, RgbImage};
 use manga_text_sr::book::{ClassifyKind, classify_input, open_book};
 use sha2::{Digest, Sha256};
+use std::fs::File;
 use std::io::{Cursor, Write};
 use std::path::Path;
 use tempfile::tempdir;
 use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 fn make_png(w: u32, h: u32, color: [u8; 3]) -> Vec<u8> {
     let img = RgbImage::from_pixel(w, h, Rgb(color));
@@ -211,4 +213,64 @@ fn test_real_kfx_books_if_present() {
         }
         println!("  all_pages_sha256={}", hex::encode(h.finalize()));
     }
+}
+
+#[test]
+fn test_dir_book_and_zip_manga() {
+    let dir = tempdir().unwrap();
+
+    // 1. 散图文件夹（自然排序 1, 2, 10 + 跳过隐藏文件 + ComicInfo.xml 继承）
+    let manga_dir = dir.path().join("Vol01_散图测试");
+    std::fs::create_dir_all(&manga_dir).unwrap();
+    let img1 = make_png(80, 120, [250, 250, 250]);
+    let img2 = make_png(80, 120, [200, 200, 200]);
+    let img10 = make_png(80, 120, [150, 150, 150]);
+    std::fs::write(manga_dir.join("10.png"), &img10).unwrap();
+    std::fs::write(manga_dir.join("1.png"), &img1).unwrap();
+    std::fs::write(manga_dir.join("2.png"), &img2).unwrap();
+    std::fs::write(manga_dir.join(".hidden.png"), &img1).unwrap();
+    std::fs::write(
+        manga_dir.join("ComicInfo.xml"),
+        "<ComicInfo><Title>散图漫画第一卷</Title><Writer>作者X</Writer><Manga>YesAndRightToLeft</Manga></ComicInfo>",
+    )
+    .unwrap();
+
+    let book = open_book(&manga_dir, true, true).unwrap();
+    assert_eq!(book.info().format, "dir");
+    assert_eq!(book.info().title, "散图漫画第一卷");
+    assert_eq!(book.info().authors, "作者X");
+    assert_eq!(book.info().reading_direction, "rtl");
+    assert_eq!(book.pages().len(), 3);
+    assert_eq!(book.pages()[0].location, "1.png");
+    assert_eq!(book.pages()[1].location, "2.png");
+    assert_eq!(book.pages()[2].location, "10.png");
+
+    // 2. .zip 漫画归档正常识别
+    let zip_path = dir.path().join("sample_manga.zip");
+    {
+        let f = File::create(&zip_path).unwrap();
+        let mut z = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        z.start_file("002.png", opts).unwrap();
+        z.write_all(&img2).unwrap();
+        z.start_file("001.png", opts).unwrap();
+        z.write_all(&img1).unwrap();
+        z.finish().unwrap();
+    }
+    let zbook = open_book(&zip_path, true, true).unwrap();
+    assert_eq!(zbook.info().format, "zip");
+    assert_eq!(zbook.pages().len(), 2);
+    assert_eq!(zbook.pages()[0].location, "001.png");
+
+    // 3. 非漫画纯文本 .zip 必须被拦截
+    let bad_zip = dir.path().join("not_a_manga.zip");
+    {
+        let f = File::create(&bad_zip).unwrap();
+        let mut z = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        z.start_file("readme.txt", opts).unwrap();
+        z.write_all(b"hello").unwrap();
+        z.finish().unwrap();
+    }
+    assert!(open_book(&bad_zip, true, true).is_err());
 }

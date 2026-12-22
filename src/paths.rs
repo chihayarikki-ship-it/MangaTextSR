@@ -1,7 +1,8 @@
 use crate::config::OutputProfile;
 use std::path::{Path, PathBuf};
 
-pub const SUPPORTED_INPUT_SUFFIXES: &[&str] = &["kfx", "epub", "mobi", "azw3", "cbz"];
+pub const SUPPORTED_INPUT_SUFFIXES: &[&str] = &["kfx", "epub", "mobi", "azw3", "cbz", "zip"];
+pub const SUPPORTED_IMAGE_SUFFIXES: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp"];
 
 pub const OUTPUT_SUFFIXES: &[&str] = &[
     "_增强.kfx",
@@ -17,6 +18,13 @@ pub fn is_supported_input(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|s| SUPPORTED_INPUT_SUFFIXES.contains(&s.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+pub fn is_supported_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|s| SUPPORTED_IMAGE_SUFFIXES.contains(&s.to_ascii_lowercase().as_str()))
         .unwrap_or(false)
 }
 
@@ -104,9 +112,11 @@ pub fn format_output_dir(folder: &Path) -> PathBuf {
 
 pub fn output_path_for(source: &Path, output_dir: &Path, profile: OutputProfile) -> PathBuf {
     let folder = format_output_dir(output_dir);
-    let stem = source
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("manga");
+    let stem = if source.is_dir() {
+        source.file_name().and_then(|s| s.to_str())
+    } else {
+        source.file_stem().and_then(|s| s.to_str())
+    }
+    .unwrap_or("manga");
     folder.join(format!("{stem}{}", profile.suffix()))
 }

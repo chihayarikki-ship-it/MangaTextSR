@@ -6,4 +6,5 @@ pub mod enhance;
 pub mod gui;
 pub mod paths;
 pub mod pipeline;
+pub mod preview;
 pub mod queue;

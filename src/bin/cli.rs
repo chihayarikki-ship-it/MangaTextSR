@@ -53,7 +53,7 @@ impl From<CliDevice> for DeviceKind {
 #[command(
     name = "mangatextsr-cli",
     version = config::APP_VERSION,
-    about = "MangaTextSR 纯 Rust 原生命令行工具（KFX/EPUB/MOBI/AZW3/CBZ 4x 画面×文字双通道增强）"
+    about = "MangaTextSR 纯 Rust 原生命令行工具（KFX/EPUB/MOBI/AZW3/CBZ/ZIP/散图目录 4x 画面×文字双通道增强）"
 )]
 struct Args {
     /// 输入单本源书或目录（可多次指定）
@@ -170,7 +170,7 @@ fn main() -> Result<()> {
         println!("已跳过 {skipped_unsup} 个不支持格式的文件");
     }
     if expanded.is_empty() {
-        bail!("未找到任何支持的漫画源书（kfx / epub / mobi / azw3 / cbz）");
+        bail!("未找到任何支持的漫画源书（kfx / epub / mobi / azw3 / cbz / zip 或散图文件夹）");
     }
     if args.output.is_some() && expanded.len() > 1 {
         bail!("--output 仅适用于单本输入，多本请使用 --output-dir");

@@ -1,6 +1,6 @@
 [package]
 name = "manga-text-sr"
-version = "4.0.0"
+version = "4.1.0"
 edition = "2024"
 description = "MangaTextSR — 漫画画面×文字双通道 4× 保真超分原生 Rust 桌面工具（零 Python，ONNX Runtime GPU 加速）"
 license = "MIT"
