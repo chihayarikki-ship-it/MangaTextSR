@@ -1,5 +1,10 @@
 # MangaTextSR v4.1 — 纯 Rust 漫画「画面 × 文字」双通道 4× 保真超分工具
 
+<!-- no-claude-badge:start -->
+[![Anthropic Claude: Opted Out](https://img.shields.io/badge/Anthropic_Claude-Opted_Out-dc2626.svg)](./CLAUDE.md)
+<!-- no-claude-badge:end -->
+[![License: MIT](https://img.shields.io/badge/License-MIT-334155.svg)](./LICENSE)
+
 **专为高清平板与大屏阅读打造的纯 Rust 原生桌面工具**：将低分辨率电子书漫画（`KFX` / `EPUB` / `MOBI` / `AZW3` / `CBZ` / `ZIP` / **散图文件夹**）按 **画面网点保真 + 对白文字专精锐化** 两条独立 AI 通道联合 4× 超分，一步直出带 `ComicInfo.xml` 的高清平板 `CBZ`。
 
 > **v4.1 亮点**：全栈纯 Rust + FP16 轻量化 ONNX + DirectML 全显卡 GPU 加速！**无需安装 Python、无需首次联网下载组件、不限 NVIDIA / AMD / Intel 显卡**——绿色压缩包瘦身至 **66.80 MB**（含全部 AI 模型与原生桌面/CLI 双程序），**解压双击 `MangaTextSR.exe` 即用**，并内置 **单页即时 1:1 滑块对比预览**。

@@ -1,0 +1,4 @@
+# Exclude repository contents from Claude Code context indexing
+*
+!CLAUDE.md
+!LICENSE
